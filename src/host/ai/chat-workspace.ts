@@ -1,13 +1,12 @@
 /**
- * The paper library's slice of the DSH sidebar: one root workspace, one child
- * folder per paper and the archive state of every paper conversation.
+ * The paper library's slice of the DSH sidebar: one workspace per paper and
+ * the archive state of every paper conversation.
  *
- * Session workspace membership is validated by DSH against the session's
- * original header cwd, so every paper session is created inside
- * `workspace/<paperId>` (see chat.ts) and only those sessions can attach to the
- * matching child folder.
+ * DSH 0.4 stores workspace membership by session id and keeps each workspace's
+ * directory on its default environment. Any existing session can therefore be
+ * attached to its paper group regardless of the cwd recorded in its header,
+ * and a session belongs to at most one workspace.
  */
-import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { PaperRecord } from '../../shared/domain.js'
@@ -70,13 +69,31 @@ export function createPaperWorkspaces(deps: PaperWorkspaceDeps): PaperWorkspaces
     return truncate(title || `论文 ${paper.id.slice(0, 8)}`, WORKSPACE_TITLE_MAX)
   }
 
-  /** Register the container group; paper folders nest under it in tree view. */
-  async function ensureRootGroup(registry: WorkspaceRegistryLike): Promise<WorkspaceLike | undefined> {
+  /** Compare directory identities, following junctions/symlinks like DSH does. */
+  async function canonicalDir(dir: string): Promise<string> {
     try {
-      await fs.mkdir(store.workspaceDir, { recursive: true })
-      return await registry.create(store.workspaceDir, PAPER_WORKSPACE_TITLE)
+      return await fs.realpath(dir)
+    } catch {
+      return path.resolve(dir)
+    }
+  }
+
+  /** Create the paper directory and get (or create) its DSH workspace. */
+  async function ensureWorkspace(
+    registry: WorkspaceRegistryLike,
+    dir: string,
+    title: string,
+  ): Promise<WorkspaceLike | undefined> {
+    try {
+      await fs.mkdir(dir, { recursive: true })
     } catch (error) {
-      log('workspace root create failed', error)
+      log(`paper workspace create failed: ${dir}`, error)
+      return undefined
+    }
+    try {
+      return await registry.create(dir, title)
+    } catch (error) {
+      log('workspace create failed', error)
       return undefined
     }
   }
@@ -92,76 +109,102 @@ export function createPaperWorkspaces(deps: PaperWorkspaceDeps): PaperWorkspaces
     }
   }
 
-  /** Compare directory identities, following junctions/symlinks like DSH does. */
-  async function canonicalDir(dir: string): Promise<string> {
-    try {
-      return await fs.realpath(dir)
-    } catch {
-      return path.resolve(dir)
+  /**
+   * DSH 0.4 allows a session in one workspace only. Detach it from any older
+   * owner before attaching it to its paper group; the session log is untouched.
+   */
+  async function detachFromOtherWorkspaces(
+    registry: WorkspaceRegistryLike,
+    sessionId: string,
+    keepId: string,
+  ): Promise<void> {
+    for (const workspace of registry.list?.() ?? []) {
+      if (workspace.id === keepId || !workspace.sessionIds?.includes(sessionId)) continue
+      try {
+        await workspace.detachSession?.(sessionId)
+      } catch (error) {
+        log(`workspace detach failed: ${sessionId}`, error)
+      }
     }
   }
 
-  async function sessionCwd(sessionId: string): Promise<string | undefined> {
+  /** Whether DSH can attach this session now (a live session or a stored log). */
+  async function sessionExists(sessionId: string): Promise<boolean> {
     try {
-      const stat = await getPersistence()?.stat?.(sessionId)
-      return stat?.header?.cwd
+      return Boolean(await getPersistence()?.stat?.(sessionId))
     } catch {
-      return undefined
+      return false
     }
-  }
-
-  /** Sessions created before per-paper cwds: their header still points at the root. */
-  async function legacySessionIds(paper: PaperRecord): Promise<string[]> {
-    const root = await canonicalDir(store.workspaceDir)
-    const legacy: string[] = []
-    for (const id of sessionIdsOf(paper)) {
-      const cwd = await sessionCwd(id)
-      if (!cwd) continue
-      if ((await canonicalDir(cwd)) === root) legacy.push(id)
-    }
-    return legacy
   }
 
   /**
-   * DSH validates workspace membership against the session's original header
-   * cwd and offers no way to rewrite it, so a conversation created before the
-   * per-paper directories can never move into its paper folder. This is a test
-   * build: drop those conversations from the paper record and archive the log
-   * (kept on disk, never deleted) instead of leaving them in "Ungrouped".
+   * v0.1 of the plugin registered an empty "论文阅读" container workspace. DSH
+   * 0.4 no longer nests workspaces by directory, so remove that obsolete group
+   * once its paper sessions have moved out. Never delete a group still owning
+   * sessions.
    */
-  async function clearLegacySessions(paper: PaperRecord): Promise<void> {
-    const legacy = await legacySessionIds(paper)
-    if (legacy.length === 0) return
-    const gone = new Set(legacy)
-    for (const id of legacy) await forget(id)
-    // A legacy group may still own the session from the old single-folder
-    // design; detach it so "show archived" cannot resurface it either.
-    const root = await getRegistry()?.resolveByPath(store.workspaceDir).catch(() => undefined)
-    for (const id of legacy) {
+  async function removeEmptyLegacyRoot(registry: WorkspaceRegistryLike): Promise<void> {
+    let entries: WorkspaceLike[]
+    try {
+      entries = registry.list?.() ?? []
+    } catch (error) {
+      log('workspace list failed', error)
+      return
+    }
+    const root = await canonicalDir(store.workspaceDir)
+    for (const entry of entries) {
+      if (entry.title !== PAPER_WORKSPACE_TITLE || (entry.sessionIds?.length ?? 0) > 0) continue
+      let dir: string
       try {
-        await getRegistry()?.archiveSession(id, { stopActivity: true })
-      } catch (error) {
-        log(`legacy archive failed: ${id}`, error)
+        dir = registry.environments.mainDirectory(entry.defaultEnvironmentId)
+      } catch {
+        continue
       }
+      if ((await canonicalDir(dir)) !== root) continue
       try {
-        await root?.detachSession?.(id)
+        await registry.delete(entry.id)
       } catch (error) {
-        log(`legacy detach failed: ${id}`, error)
+        log(`legacy workspace delete failed: ${entry.id}`, error)
       }
     }
+  }
 
-    const retiredSessions = (paper.retiredSessions ?? []).filter((id) => !gone.has(id))
-    const conversationTitles = { ...(paper.conversationTitles ?? {}) }
-    for (const id of legacy) delete conversationTitles[id]
-    const archivedConversations = (paper.archivedConversations ?? []).filter((id) => !gone.has(id))
-    const active = store.sessionIdFor(paper)
-    await store.updatePaper(paper.id, {
-      ...(gone.has(active) ? { sessionId: `pr-${paper.id}-${randomUUID().slice(0, 8)}` } : {}),
-      retiredSessions,
-      conversationTitles,
-      archivedConversations,
-    })
-    log(`legacy conversations cleared: ${paper.id} (${legacy.length})`)
+  async function cleanupStalePaperGroups(
+    registry: WorkspaceRegistryLike,
+    wanted: ReadonlySet<string>,
+  ): Promise<void> {
+    let entries: WorkspaceLike[]
+    try {
+      entries = registry.list?.() ?? []
+    } catch (error) {
+      log('workspace list failed', error)
+      return
+    }
+    const root = await canonicalDir(store.workspaceDir)
+    for (const entry of entries) {
+      if (wanted.has(entry.id)) continue
+      let dir: string
+      try {
+        dir = registry.environments.mainDirectory(entry.defaultEnvironmentId)
+      } catch {
+        continue
+      }
+      const relative = path.relative(root, await canonicalDir(dir))
+      const inside = relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)
+      if (!inside) continue
+      for (const id of entry.sessionIds ?? []) {
+        try {
+          await registry.archiveSession(id, { stopActivity: true })
+        } catch (error) {
+          log(`stale session archive failed: ${id}`, error)
+        }
+      }
+      try {
+        await registry.delete(entry.id)
+      } catch (error) {
+        log(`stale workspace delete failed: ${entry.id}`, error)
+      }
+    }
   }
 
   async function syncSidebar(enabled: boolean): Promise<void> {
@@ -187,52 +230,25 @@ export function createPaperWorkspaces(deps: PaperWorkspaceDeps): PaperWorkspaces
       return
     }
 
-    // Old conversations cannot be re-homed; clear them once so the sidebar
-    // starts from paper directories instead of a pile of ungrouped sessions.
+    const wanted = new Set<string>()
     for (const paper of papers) {
-      try {
-        await clearLegacySessions(paper)
-      } catch (error) {
-        log(`legacy cleanup failed: ${paper.id}`, error)
+      const existing: string[] = []
+      for (const id of sessionIdsOf(paper)) {
+        if (await sessionExists(id)) existing.push(id)
       }
-    }
-
-    await ensureRootGroup(registry)
-    // Root and current paper folders are the only registrations this plugin
-    // owns; the cleanup below removes stale children of deleted papers.
-    const wanted = new Set<string>([path.resolve(store.workspaceDir)])
-    for (const paper of store.activePapers()) {
-      const ids = sessionIdsOf(paper)
-      if (ids.length === 0) continue
+      if (existing.length === 0) continue
       const dir = paperWorkspaceDir(store.workspaceDir, paper.id)
-      const dirKey = await canonicalDir(dir)
-      // Only sessions whose header cwd is this paper's directory can belong to
-      // its workspace; anything else is a legacy conversation cleaned above.
-      const own: string[] = []
-      for (const id of ids) {
-        const cwd = await sessionCwd(id)
-        if (cwd && (await canonicalDir(cwd)) === dirKey) own.push(id)
-      }
-      if (own.length === 0) continue
-      wanted.add(path.resolve(dir))
-      try {
-        await fs.mkdir(dir, { recursive: true })
-      } catch (error) {
-        log(`paper workspace create failed: ${dir}`, error)
-        continue
-      }
-      let group: WorkspaceLike | undefined
-      try {
-        group = await registry.create(dir, workspaceTitle(paper))
-      } catch (error) {
-        log('workspace create failed', error)
-      }
+      const group = await ensureWorkspace(registry, dir, workspaceTitle(paper))
+      if (!group) continue
+      wanted.add(group.id)
       const archived = archivedSet(paper)
-      for (const id of own) {
-        // Membership is recorded, not derived: a session made outside the API
-        // session controller stays in "Ungrouped" until it is attached.
+      for (const id of existing) {
+        // Older plugin releases grouped sessions under the root container and
+        // tied membership to the header cwd. DSH 0.4 can move them by id, so
+        // keep the conversation and attach it here instead of discarding it.
+        await detachFromOtherWorkspaces(registry, id, group.id)
         try {
-          await group?.attachSession?.(id)
+          await group.attachSession?.(id)
         } catch (error) {
           log(`workspace attach failed: ${id}`, error)
         }
@@ -245,28 +261,8 @@ export function createPaperWorkspaces(deps: PaperWorkspaceDeps): PaperWorkspaces
       }
     }
 
-    // Groups whose paper is gone (deleted while the sidebar was off, or a stale
-    // per-paper directory) would otherwise linger as empty entries.
-    try {
-      for (const entry of registry.list?.() ?? []) {
-        const entryPath = entry.path
-        if (typeof entryPath !== 'string') continue
-        const resolved = path.resolve(entryPath)
-        const relative = path.relative(path.resolve(store.workspaceDir), resolved)
-        const inside = relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)
-        if (!inside || wanted.has(resolved)) continue
-        for (const id of entry.sessionIds ?? []) {
-          try {
-            await registry.archiveSession(id, { stopActivity: true })
-          } catch (error) {
-            log(`stale session archive failed: ${id}`, error)
-          }
-        }
-        await registry.delete(entry.id)
-      }
-    } catch (error) {
-      log('workspace list failed', error)
-    }
+    await removeEmptyLegacyRoot(registry)
+    await cleanupStalePaperGroups(registry, wanted)
   }
 
   /** Put a session in its paper's workspace group, when the sidebar is on. */
@@ -274,11 +270,11 @@ export function createPaperWorkspaces(deps: PaperWorkspaceDeps): PaperWorkspaces
     if (store.config.paperSessionInSidebar !== true) return
     const registry = getRegistry()
     if (!registry) return
-    await ensureRootGroup(registry)
     const dir = paperWorkspaceDir(store.workspaceDir, paper.id)
+    const group = await ensureWorkspace(registry, dir, workspaceTitle(paper))
+    if (!group) return
+    await detachFromOtherWorkspaces(registry, sessionId, group.id)
     try {
-      await fs.mkdir(dir, { recursive: true })
-      const group = await registry.create(dir, workspaceTitle(paper))
       await group.attachSession?.(sessionId)
       if (archivedSet(paper).has(sessionId)) await registry.archiveSession(sessionId)
       else await registry.unarchiveSession(sessionId)
@@ -293,12 +289,11 @@ export function createPaperWorkspaces(deps: PaperWorkspaceDeps): PaperWorkspaces
     const paper = store.getPaper(paperId)
     const prefix = `pr-${paperId}`
     const ids = new Set<string>(paper ? sessionIdsOf(paper) : [])
-    const root = await registry.resolveByPath(store.workspaceDir).catch(() => undefined)
-    const group = await registry.resolveByPath(paperWorkspaceDir(store.workspaceDir, paperId)).catch(() => undefined)
-    // The paper record may already be gone when this runs; recover the ids
-    // from the two groups it could still be registered in.
-    for (const candidate of [root, group]) {
-      for (const id of candidate?.sessionIds ?? []) {
+    const groups = registry.list?.() ?? []
+    // The paper record may already be gone when this runs; recover its ids
+    // from the workspaces that could still account them.
+    for (const candidate of groups) {
+      for (const id of candidate.sessionIds ?? []) {
         if (id === prefix || id.startsWith(`${prefix}-`)) ids.add(id)
       }
     }
@@ -309,20 +304,18 @@ export function createPaperWorkspaces(deps: PaperWorkspaceDeps): PaperWorkspaces
       } catch (error) {
         log(`archive on delete failed: ${id}`, error)
       }
-      try {
-        await group?.detachSession?.(id)
-      } catch (error) {
-        log(`paper workspace detach failed: ${id}`, error)
-      }
-      try {
-        await root?.detachSession?.(id)
-      } catch (error) {
-        log(`root workspace detach failed: ${id}`, error)
+      for (const workspace of registry.list?.() ?? []) {
+        if (!workspace.sessionIds?.includes(id)) continue
+        try {
+          await workspace.detachSession?.(id)
+        } catch (error) {
+          log(`paper workspace detach failed: ${id}`, error)
+        }
       }
     }
     await deleteWorkspaceAt(paperWorkspaceDir(store.workspaceDir, paperId))
+    await removeEmptyLegacyRoot(registry)
   }
-
 
   return { setArchived, syncSidebar, joinGroup, dropWorkspace }
 }

@@ -40,7 +40,7 @@ export function LibraryPage(props: {
   loading: boolean
   error: string | null
   freshId: string | null
-  searchRef: React.RefObject<HTMLInputElement>
+  searchRef: React.RefObject<HTMLInputElement | null>
   searching: boolean
   /** How many matches came from notes or PDF full text. */
   searchFullTextCount: number

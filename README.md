@@ -17,9 +17,9 @@
 
 ## 环境要求
 
-- Node.js >= 20
+- Node.js `^24.22.3 || >=26.13.1`
 - pnpm（版本以 `package.json` 的 `packageManager` 为准）
-- DeepSeek Harness `>=0.2.2-rc.1 <0.3.0`
+- DeepSeek Harness `^0.4.0-rc.1`
 
 ## 安装
 

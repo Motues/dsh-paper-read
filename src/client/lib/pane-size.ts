@@ -217,12 +217,12 @@ export interface PaneHandle {
 }
 
 export interface PaneSize {
-  ref: RefObject<HTMLElement>
+  ref: RefObject<HTMLElement | null>
   /**
    * Optional inner wrapper whose width must not animate while the outer pane is
    * collapsed: it clips the contents instead of reflowing them every frame.
    */
-  innerRef: RefObject<HTMLDivElement>
+  innerRef: RefObject<HTMLDivElement | null>
   width: number
   min: number
   max: number

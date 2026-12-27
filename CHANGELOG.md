@@ -4,6 +4,29 @@
 
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)，并与 `package.json` 的 `version` 一致；日期使用 `YYYY-MM-DD`。
 
+## [0.2.0] - 2026-12-27
+
+### 问题修复
+
+- 适配 DeepSeek Harness 0.4 的工作区模型：论文会话按会话 id 归入各自的论文工作区，升级后保留旧版根目录会话并迁入对应分组，不再丢弃旧对话。
+- 适配 DSH 0.4 的 React 19 客户端运行时与类型定义，更新输入框和侧栏尺寸的 ref 类型。
+- 显式声明论文库 HTTP 路由需要 DSH 登录认证，私有论文与对话不再依赖隐式默认策略。
+
+### 其他变更
+
+- 环境要求更新为 DeepSeek Harness `^0.4.0-rc.1` 与 Node.js `^24.22.3 || >=26.13.1`；插件版本升至 `0.2.0`。
+
+### English
+
+#### Fixed
+
+- Adapted to the DeepSeek Harness 0.4 workspace model: paper sessions now join their per-paper workspace by session id, and conversations from the legacy root group are migrated into the right paper group instead of being discarded.
+- Adapted the client to the React 19 runtime and type definitions in DSH 0.4, updating ref types for search inputs and pane sizing.
+- Explicitly require DSH authentication on the paper library HTTP routes instead of relying on an implicit default for private papers and conversations.
+
+#### Other changes
+
+- Updated the requirements to DeepSeek Harness `^0.4.0-rc.1` and Node.js `^24.22.3 || >=26.13.1`; bumped the plugin to `0.2.0`.
 
 ## [0.1.0] - 2026-11-11
 

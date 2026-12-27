@@ -893,7 +893,7 @@ export function SettingsPage({ ctx, onToast, onChanged, onConfig }: {
                 >
                   <SettingRow
                     title="对话出现在侧栏"
-                    description="打开后，会建一个「论文阅读」根分组，每篇论文一个子分组；侧栏分组方式选「按工作区树」时可见层级。关闭只是归档隐藏，不会删除任何日志。"
+                    description="打开后，每篇论文的会话会归入各自的论文工作区；关闭只是归档隐藏，不会删除任何日志。"
                     control={
                       <SettingSwitch
                         on={config.paperSessionInSidebar === true}

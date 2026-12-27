@@ -1,6 +1,6 @@
 {
   "name": "dsh-paper-read",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "论文管理与阅读：保真阅读器、边注式 AI 助手、跨论文记忆检索。",
   "icon": "icon.svg",
   "type": "module",
@@ -38,8 +38,8 @@
     "url": "https://github.com/Motues/dsh-paper-read/issues"
   },
   "engines": {
-    "node": ">=20",
-    "dsh": ">=0.2.2-rc.1 <0.3.0"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "^0.4.0-rc.1"
   },
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
@@ -90,12 +90,12 @@
   "devDependencies": {
     "@types/d3-force": "^3.0.10",
     "@types/node": "^24.19.2",
-    "@types/react": "^18.3.12",
-    "@types/react-dom": "^18.3.1",
+    "@types/react": "~19.3.4",
+    "@types/react-dom": "~19.3.0",
     "esbuild": "^0.25.12",
     "jsdom": "^25.0.1",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^5.7.2"
   }
 }

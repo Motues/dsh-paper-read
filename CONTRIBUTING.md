@@ -4,8 +4,8 @@
 
 ## 环境
 
-- Node.js >= 20 与 pnpm（版本以 `package.json` 的 `packageManager` 为准）。
-- 可选：DeepSeek Harness `>=0.2.2-rc.1 <0.3.0`，用于真机联调。
+- Node.js `^24.22.3 || >=26.13.1` 与 pnpm（版本以 `package.json` 的 `packageManager` 为准）。
+- 可选：DeepSeek Harness `^0.4.0-rc.1`，用于真机联调。
 
 ## 开发流程
 
@@ -93,8 +93,8 @@ Thanks for improving PaperReader. This guide is for human contributors; AI agent
 
 ## Setup
 
-- Node.js >= 20 and pnpm (version pinned by `packageManager`).
-- Optional: DeepSeek Harness `>=0.2.2-rc.1 <0.3.0` for end-to-end checks.
+- Node.js `^24.22.3 || >=26.13.1` and pnpm (version pinned by `packageManager`).
+- Optional: DeepSeek Harness `^0.4.0-rc.1` for end-to-end checks.
 
 ## Workflow
 

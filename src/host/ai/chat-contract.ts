@@ -138,7 +138,9 @@ export interface CompactionServiceLike {
 
 export interface WorkspaceLike {
   id: string
-  path?: string
+  /** DSH 0.4+ workspace: the directory lives on the workspace's default environment. */
+  defaultEnvironmentId: string
+  title: string
   /** Stored `sessionIds`; membership has to be recorded, not just implied by cwd. */
   readonly sessionIds?: readonly string[]
   attachSession?(sessionId: string): Promise<void>
@@ -151,6 +153,10 @@ export interface WorkspaceRegistryLike {
   resolveByPath(path: string): Promise<WorkspaceLike | undefined>
   /** Registered workspaces (used to clean up groups for deleted papers). */
   list?(): WorkspaceLike[]
+  /** DSH 0.4+: every workspace owns an environment with a main directory. */
+  environments: {
+    mainDirectory(id: string): string
+  }
   delete(id: string): Promise<boolean>
   archiveSession(sessionId: string, options?: { stopActivity?: boolean }): Promise<void>
   unarchiveSession(sessionId: string): Promise<void>

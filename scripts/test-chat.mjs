@@ -11,8 +11,8 @@
  *   3. `start` / `text-delta` / `committed end` frames become `delta` / `done`
  *   4. `explain` enters the session, `translate` does not
  *   5. manual compaction reports removed turns and freed tokens
- *   6. the sidebar switch archives/unarchives existing sessions and owns its
- *      workspace group
+ *   6. the sidebar switch archives/unarchives existing sessions and owns their
+ *      per-paper workspace groups
  *   7. a profile without `agents` still answers through `llm.stream`
  *   8. the preset persona in `cordis.patch.yml` matches the code constant
  *   9. the model seat is per paper, validated, and survives a cold start
@@ -56,7 +56,7 @@ function createHarness() {
   const sessions = new Map()
   const live = new Map()
   const persisted = new Set()
-  /** Session id → creation cwd; DSH validates workspace membership against it. */
+  /** Session id → creation cwd; stored for the paper directory assertions. */
   const cwdById = new Map()
   const calls = {
     create: [],
@@ -234,11 +234,12 @@ function createHarness() {
   }
 
   /**
-   * A path-keyed workspace registry. `attachSession` mirrors DSH: the stored
-   * session header cwd must equal the workspace directory, so a test that
-   * attaches a session to the wrong folder fails loudly.
+   * A DSH 0.4+ workspace registry: each workspace owns an environment with one
+   * main directory, membership is recorded by session id, and a session can be
+   * accounted by at most one workspace. Attachment deliberately ignores cwd.
    */
   const workspaces = new Map()
+  const envDirs = new Map()
   let nextWorkspaceId = 0
   const keyOf = (dir) => (process.platform === 'win32' ? path.resolve(dir).toLowerCase() : path.resolve(dir))
   const registry = {
@@ -247,14 +248,18 @@ function createHarness() {
       const key = keyOf(dir)
       let found = workspaces.get(key)
       if (!found) {
+        const id = `ws-${++nextWorkspaceId}`
+        const environmentId = `env-${nextWorkspaceId}`
+        envDirs.set(environmentId, dir)
         found = {
-          id: `ws-${++nextWorkspaceId}`,
-          path: dir,
+          id,
+          defaultEnvironmentId: environmentId,
           title,
           sessionIds: [],
           async attachSession(sessionId) {
-            if (cwdById.get(sessionId) !== dir) {
-              throw new Error(`cannot attach ${sessionId}: cwd ${cwdById.get(sessionId)} != ${dir}`)
+            const owner = [...workspaces.values()].find((workspace) => workspace !== this && workspace.sessionIds.includes(sessionId))
+            if (owner) {
+              throw new Error(`WorkspaceSessionOwnedError: ${sessionId} belongs to ${owner.id}`)
             }
             if (!this.sessionIds.includes(sessionId)) this.sessionIds.push(sessionId)
             calls.attached.push(sessionId)
@@ -266,6 +271,13 @@ function createHarness() {
         workspaces.set(key, found)
       }
       return found
+    },
+    environments: {
+      mainDirectory(id) {
+        const dir = envDirs.get(id)
+        if (dir === undefined) throw new Error(`unknown environment ${id}`)
+        return dir
+      },
     },
     async resolveByPath(dir) {
       calls.workspace.push({ op: 'resolveByPath', dir })
@@ -351,7 +363,7 @@ function createHarness() {
     },
   }
 
-  return { bridge, calls, sessions, cwdById, persisted }
+  return { bridge, calls, sessions, cwdById, persisted, workspaces, registry }
 }
 
 /** `llm.stream` stub: a couple of text deltas. */
@@ -484,7 +496,7 @@ try {
   assert.equal(
     harness.calls.create[0].meta.cwd,
     path.join(home, 'paperreader', 'workspace', 'p1'),
-    'the paper directory is the session cwd, so DSH can attach it to the paper group',
+    'the paper session starts its own workspace directory',
   )
   assert.deepEqual(harness.calls.mounted, [PAPER_PRESET])
   assert.deepEqual(harness.calls.toolDeny, [{ deny: ['alpha', 'beta'] }], 'global tools are denied for this agent')
@@ -624,7 +636,7 @@ try {
     'a resumed session is re-seeded with the stored effort',
   )
 
-  // ── 6: the sidebar switch archives/unarchives and nests papers under the root ──
+  // ── 6: the sidebar switch archives/unarchives and groups papers by id ────
   harness.calls.archive.length = 0
   harness.calls.unarchive.length = 0
   harness.calls.workspace.length = 0
@@ -633,16 +645,11 @@ try {
   const rootWorkspace = path.join(home, 'paperreader', 'workspace')
   const paperWorkspace = path.join(rootWorkspace, 'p1')
   assert.deepEqual(
-    harness.calls.workspace.find((call) => call.op === 'create' && call.dir === rootWorkspace),
-    { op: 'create', dir: rootWorkspace, title: '论文阅读' },
-    'one root group contains every paper folder',
-  )
-  assert.deepEqual(
     harness.calls.workspace.find((call) => call.op === 'create' && call.dir === paperWorkspace),
     { op: 'create', dir: paperWorkspace, title: '一篇关于多物理场耦合的论文' },
-    'the paper folder is a child of the root group',
+    'each paper gets its own workspace',
   )
-  assert.equal(path.relative(rootWorkspace, paperWorkspace), 'p1', 'the paper directory is nested under the root')
+  assert.equal(harness.workspaces.size, 1, 'DSH 0.4 does not need a root container workspace')
   assert.deepEqual(harness.calls.unarchive, ['pr-p1'])
   assert.deepEqual(harness.calls.attached, ['pr-p1'], 'membership is recorded, not implied by cwd')
 
@@ -660,10 +667,11 @@ try {
   )
   store.config.paperSessionInSidebar = false
 
+  assert.equal(harness.workspaces.size, 1)
   await chat.syncSidebar(false)
   assert.deepEqual(harness.calls.archive, ['pr-p1'])
-  const deleted = harness.calls.workspace.filter((call) => call.op === 'delete')
-  assert.equal(deleted.length >= 2, true, 'the paper group and the root group are both removed')
+  assert.equal(harness.workspaces.size, 0, 'the paper workspace group is removed')
+  assert.ok(harness.calls.workspace.some((call) => call.op === 'delete'), 'and its registration was deleted')
 
   // ── 10: a new conversation retires the session, the next turn starts over ──
   const beforeReset = store.getPaper('p1').sessionId
@@ -742,29 +750,44 @@ try {
   const unarchived = await chat.conversations('p1')
   assert.equal(unarchived.conversations.find((item) => item.id === activeAfterFresh)?.archived, false)
 
-  // ── 12: root-cwd conversations cannot be re-homed; they are dropped once ──
+  // ── 12: root-cwd conversations migrate into their paper group by id ─────
   const legacyId = 'pr-p2'
   await store.addPaper({ ...fakePaper(), id: 'p2', title: '旧论文' })
   harness.persisted.add(legacyId)
   harness.persisted.add('pr-p2-old')
-  harness.cwdById.set(legacyId, path.join(home, 'paperreader', 'workspace'))
-  harness.cwdById.set('pr-p2-old', path.join(home, 'paperreader', 'workspace'))
+  const legacyRoot = path.join(home, 'paperreader', 'workspace')
+  harness.cwdById.set(legacyId, legacyRoot)
+  harness.cwdById.set('pr-p2-old', legacyRoot)
   await store.updatePaper('p2', {
     sessionId: legacyId,
     retiredSessions: ['pr-p2-old'],
     conversationTitles: { [legacyId]: '旧对话' },
     archivedConversations: [],
   })
+  const oldRoot = await harness.registry.create(legacyRoot, '论文阅读')
+  await oldRoot.attachSession(legacyId)
+  await oldRoot.attachSession('pr-p2-old')
+  assert.deepEqual(oldRoot.sessionIds, [legacyId, 'pr-p2-old'], 'the legacy root owns both old sessions')
   harness.calls.archive.length = 0
   harness.calls.attached.length = 0
   await chat.syncSidebar(true)
   const migrated = store.getPaper('p2')
-  assert.notEqual(migrated.sessionId, legacyId, 'the active pointer moves off the root-cwd session')
-  assert.match(migrated.sessionId, /^pr-p2-[0-9a-f]{8}$/)
-  assert.deepEqual(migrated.retiredSessions, [], 'its retired sessions are dropped too')
-  assert.deepEqual(migrated.conversationTitles, {}, 'the old title is gone with the conversation')
-  assert.ok(harness.calls.archive.includes(legacyId), 'the log is archived, not deleted')
-  assert.equal(harness.calls.attached.includes(legacyId), false, 'a legacy session never joins a paper folder')
+  assert.equal(migrated.sessionId, legacyId, 'the active pointer keeps its legacy session')
+  assert.deepEqual(migrated.retiredSessions, ['pr-p2-old'], 'retired conversations are preserved')
+  assert.deepEqual(migrated.conversationTitles, { [legacyId]: '旧对话' }, 'conversation titles survive')
+  assert.equal(harness.calls.archive.includes(legacyId), false, 'moving workspaces never archives the log')
+  const legacyGroup = [...harness.workspaces.values()].find((workspace) => workspace.title === '旧论文')
+  assert.ok(legacyGroup, 'the paper workspace was created')
+  assert.deepEqual(
+    [...legacyGroup.sessionIds].sort(),
+    [legacyId, 'pr-p2-old'].sort(),
+    'root-cwd sessions attach to the paper group by id',
+  )
+  assert.equal(
+    harness.calls.workspace.some((call) => call.op === 'delete' && call.id === oldRoot.id),
+    true,
+    'the empty legacy root workspace is removed',
+  )
   await chat.syncSidebar(false)
 
   // ── 7: a profile without agents still answers, without a session ────────

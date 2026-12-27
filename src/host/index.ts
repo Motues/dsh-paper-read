@@ -37,6 +37,7 @@ interface HostContext {
     register(options: {
       kind: 'prefix'
       path: string
+      auth: 'anonymous' | 'required' | 'deny'
       handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> | void
     }): () => void
   }
@@ -170,5 +171,8 @@ export function apply(ctx: HostContext): void {
     return inner ? inner(req, res) : undefined
   }
 
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: ROUTE_PATH, handler }))
+  // The library, PDFs and assistant transcripts are private: explicitly keep
+  // the route behind DSH's authenticated browser session (the 0.2.2+ default,
+  // which later releases rely on).
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: ROUTE_PATH, auth: 'required', handler }))
 }
